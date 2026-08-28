@@ -71,7 +71,8 @@ final class QuestRequirements
 
 		boolean members = boolField(client, row, DBTableID.Quest.COL_MEMBERS);
 		int questPointsReq = intField(client, row, DBTableID.Quest.COL_REQUIREMENT_QUESTPOINTS);
-		int combatReq = intField(client, row, DBTableID.Quest.COL_REQUIREMENT_COMBAT);
+		// The journal table often stores 3 here as a floor value, not a real gate.
+		int combatReq = normalizeCombatReq(intField(client, row, DBTableID.Quest.COL_REQUIREMENT_COMBAT));
 		boolean boostable = boolField(client, row, DBTableID.Quest.COL_REQUIREMENTS_BOOSTABLE);
 		Integer difficulty = optionalInt(client, row, DBTableID.Quest.COL_DIFFICULTY);
 		Integer length = optionalInt(client, row, DBTableID.Quest.COL_LENGTH);
@@ -103,25 +104,7 @@ final class QuestRequirements
 		List<SkillReq> skills = new ArrayList<>();
 		try
 		{
-			for (int i = 0; ; i++)
-			{
-				Object[] tuple = client.getDBTableField(row, DBTableID.Quest.COL_REQUIREMENT_STATS, i);
-				if (tuple == null || tuple.length == 0)
-				{
-					break;
-				}
-				Integer skillId = asInt(tuple[0]);
-				Integer level = tuple.length > 1 ? asInt(tuple[1]) : null;
-				if (skillId == null || level == null || level <= 0)
-				{
-					continue;
-				}
-				String skillName = skillName(skillId);
-				if (skillName != null)
-				{
-					skills.add(new SkillReq(skillName, level));
-				}
-			}
+			readSkillColumn(client, row, skills);
 		}
 		catch (RuntimeException e)
 		{
@@ -130,36 +113,127 @@ final class QuestRequirements
 		return skills;
 	}
 
+	/**
+	 * {@code COL_REQUIREMENT_STATS} is typed {@code (stat, integer)} but the
+	 * client usually returns the whole column flattened in tuple 0, e.g.
+	 * {@code [6, 65, 12, 61, ...]}. Reading only {@code tuple[0]/tuple[1]}
+	 * turned Magic 65 into Magic 12 and dropped every other skill gate.
+	 */
+	private static void readSkillColumn(Client client, int row, List<SkillReq> skills)
+	{
+		for (int tupleIndex = 0; ; tupleIndex++)
+		{
+			Object[] tuple = client.getDBTableField(
+				row, DBTableID.Quest.COL_REQUIREMENT_STATS, tupleIndex);
+			if (tuple == null || tuple.length == 0)
+			{
+				break;
+			}
+
+			if (tuple.length > 2)
+			{
+				appendSkillPairs(skills, tuple);
+				break;
+			}
+
+			appendSkillPair(skills, tuple[0], tuple.length > 1 ? tuple[1] : null);
+		}
+	}
+
+	private static void appendSkillPairs(List<SkillReq> skills, Object[] values)
+	{
+		for (int i = 0; i + 1 < values.length; i += 2)
+		{
+			appendSkillPair(skills, values[i], values[i + 1]);
+		}
+	}
+
+	private static void appendSkillPair(List<SkillReq> skills, Object stat, Object levelValue)
+	{
+		Integer skillId = statId(stat);
+		Integer level = asInt(levelValue);
+		if (skillId == null || level == null || level <= 0)
+		{
+			return;
+		}
+
+		String skillName = skillName(skillId);
+		if (skillName != null)
+		{
+			skills.add(new SkillReq(skillName, level));
+		}
+	}
+
 	private static List<String> readQuestPrereqs(
 		Client client, int row, Map<Integer, String> nameById)
 	{
 		List<String> prereqs = new ArrayList<>();
 		try
 		{
-			for (int i = 0; ; i++)
-			{
-				Object[] tuple = client.getDBTableField(row, DBTableID.Quest.COL_REQUIREMENT_QUESTS, i);
-				if (tuple == null || tuple.length == 0)
-				{
-					break;
-				}
-				Integer prereqRow = asInt(tuple[0]);
-				if (prereqRow == null)
-				{
-					continue;
-				}
-				String name = nameById.get(prereqRow);
-				if (name != null)
-				{
-					prereqs.add(name);
-				}
-			}
+			readQuestColumn(client, row, nameById, prereqs);
 		}
 		catch (RuntimeException e)
 		{
 			log.debug("could not read quest prerequisites for quest row {}", row, e);
 		}
 		return prereqs;
+	}
+
+	/** Same flattened-column shape as {@link #readSkillColumn}. */
+	private static void readQuestColumn(
+		Client client, int row, Map<Integer, String> nameById, List<String> prereqs)
+	{
+		for (int tupleIndex = 0; ; tupleIndex++)
+		{
+			Object[] tuple = client.getDBTableField(
+				row, DBTableID.Quest.COL_REQUIREMENT_QUESTS, tupleIndex);
+			if (tuple == null || tuple.length == 0)
+			{
+				break;
+			}
+
+			if (tuple.length > 1)
+			{
+				for (Object value : tuple)
+				{
+					appendQuestPrereq(nameById, prereqs, value);
+				}
+				break;
+			}
+
+			appendQuestPrereq(nameById, prereqs, tuple[0]);
+		}
+	}
+
+	private static void appendQuestPrereq(
+		Map<Integer, String> nameById, List<String> prereqs, Object value)
+	{
+		Integer prereqRow = asInt(value);
+		if (prereqRow == null)
+		{
+			return;
+		}
+
+		String name = nameById.get(prereqRow);
+		if (name != null)
+		{
+			prereqs.add(name);
+		}
+	}
+
+	private static int normalizeCombatReq(int combatReq)
+	{
+		return combatReq <= 3 ? 0 : combatReq;
+	}
+
+	private static Integer statId(Object value)
+	{
+		if (value instanceof Skill)
+		{
+			Skill skill = (Skill) value;
+			return skill == Skill.OVERALL ? null : skill.ordinal();
+		}
+		return asInt(value);
 	}
 
 	private static String kindFor(Quest quest)
@@ -181,7 +255,8 @@ final class QuestRequirements
 		{
 			return null;
 		}
-		return skills[skillId].name();
+		Skill skill = skills[skillId];
+		return skill == Skill.OVERALL ? null : skill.name();
 	}
 
 	private static String stringField(Client client, int row, int column)
