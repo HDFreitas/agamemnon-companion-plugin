@@ -6,7 +6,7 @@ with a new file `plugins/agamemnon-companion` containing:
 
 ```
 repository=https://github.com/HDFreitas/agamemnon-companion-plugin.git
-commit=<40-character hash from git log -1 --format=%H>
+commit=67111e2e9a40bf58f03e02ddc86e4d5e9923a15e
 warning=This plugin submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers.
 ```
 
