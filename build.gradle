@@ -1,0 +1,82 @@
+plugins {
+    id 'java'
+}
+
+repositories {
+    mavenLocal()
+    maven {
+        url = uri('https://repo.runelite.net')
+    }
+    mavenCentral()
+}
+
+def runeLiteVersion = 'latest.release'
+
+dependencies {
+    compileOnly group: 'net.runelite', name: 'client', version: runeLiteVersion
+
+    // 1.18.38 or newer is required to build on a recent JDK. Lombok reaches
+    // into javac internals, and everything up to 1.18.36 dies with
+    // NoSuchFieldException on com.sun.tools.javac.code.TypeTag under JDK 26.
+    compileOnly 'org.projectlombok:lombok:1.18.38'
+    annotationProcessor 'org.projectlombok:lombok:1.18.38'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.slf4j:slf4j-simple:1.7.36'
+    testImplementation group: 'net.runelite', name: 'client', version: runeLiteVersion
+    testImplementation 'org.mockito:mockito-core:5.14.2'
+}
+
+group = 'com.agamemnon.companion'
+version = '1.0.0'
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_11
+    targetCompatibility = JavaVersion.VERSION_11
+}
+
+tasks.named('test') {
+    useJUnit()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+    }
+}
+
+// Starts a RuneLite client with this plugin loaded, for testing in the game.
+// The launcher lives in the test source set, so it never ships in the jar.
+//
+//   ./gradlew runClient
+//   ./gradlew runClient -PbaseUrl=https://companion.tpbrothers.com.br/api/v1
+tasks.register('runClient', JavaExec) {
+    group = 'application'
+    description = 'Starts a RuneLite client with this plugin loaded'
+
+    // slf4j-simple is here for the unit tests. The client brings logback and
+    // refuses to pick a binding when both are present, so drop it here.
+    classpath = sourceSets.test.runtimeClasspath.filter {
+        !it.name.startsWith('slf4j-simple')
+    }
+
+    mainClass = 'com.agamemnon.companion.AgamemnonCompanionLauncher'
+
+    // ExternalPluginManager.loadBuiltin refuses to run without assertions:
+    // they catch incorrect API use that would otherwise pass silently.
+    jvmArgs '-ea'
+
+    systemProperty 'agamemnon.baseUrl',
+        (findProperty('baseUrl') ?: 'http://localhost:3000/api/v1')
+}
+
+// Prints the classpath the farming table extractors run against. The farming
+// tick rates and varbit mappings in the API are read out of RuneLite's own
+// compiled classes rather than transcribed, and tools/farming/extract.sh needs
+// this to find them. See tools/farming/README.md.
+tasks.register('printClasspath') {
+    group = 'help'
+    description = 'Prints the test runtime classpath, for tools/farming/extract.sh'
+    doLast { println sourceSets.test.runtimeClasspath.asPath }
+}
