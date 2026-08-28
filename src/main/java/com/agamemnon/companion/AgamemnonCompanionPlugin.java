@@ -1,6 +1,12 @@
 package com.agamemnon.companion;
 
 import com.google.inject.Provides;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -78,6 +84,17 @@ public class AgamemnonCompanionPlugin extends Plugin
 	/** The varbits behind quests and diaries are not all populated at LOGGED_IN. */
 	private static final long ACHIEVEMENT_LOGIN_DELAY_MILLIS = TimeUnit.SECONDS.toMillis(3);
 
+	/**
+	 * Journal requirement columns land much later than quest varbits. Keep
+	 * trying for several minutes; never upload a partial catalog.
+	 */
+	private static final long[] QUEST_CATALOG_CAPTURE_DELAYS_SECONDS =
+		{10, 30, 60, 120, 180, 300};
+
+	private static final long QUEST_CATALOG_POLL_INTERVAL_SECONDS = 30;
+
+	private static final long QUEST_CATALOG_MAX_WAIT_SECONDS = 600;
+
 	private final XpState state = new XpState();
 	private final SlayerState slayerState = new SlayerState();
 	private final FarmingState farmingState = new FarmingState();
@@ -113,6 +130,10 @@ public class AgamemnonCompanionPlugin extends Plugin
 	private volatile boolean active;
 
 	private ScheduledFuture<?> syncTask;
+	private ScheduledFuture<?> questCatalogPollTask;
+
+	/** Set once a sane catalog has been recorded this login. */
+	private volatile boolean questCatalogCaptured;
 
 	@Provides
 	AgamemnonCompanionConfig provideConfig(ConfigManager configManager)
@@ -139,6 +160,9 @@ public class AgamemnonCompanionPlugin extends Plugin
 		scheduleSyncTask();
 	}
 
+	private static final Path QUEST_CAPTURE_DEBUG =
+		Paths.get(System.getProperty("user.home"), ".runelite", "agamemnon-quest-capture.json");
+
 	@Override
 	protected void shutDown()
 	{
@@ -163,6 +187,8 @@ public class AgamemnonCompanionPlugin extends Plugin
 
 	private void resetState()
 	{
+		cancelQuestCatalogPoll();
+		questCatalogCaptured = false;
 		state.clear();
 		slayerState.clear();
 		farmingState.clear();
@@ -434,6 +460,7 @@ public class AgamemnonCompanionPlugin extends Plugin
 			beginSession();
 			state.beginSession();
 			requestFlush();
+			scheduleQuestCatalogCapture();
 		}
 
 		loggedIn = true;
@@ -470,6 +497,7 @@ public class AgamemnonCompanionPlugin extends Plugin
 			// Quest and diary varbits lag the login by a couple of seconds, so
 			// this waits rather than reading a half-populated block.
 			requestAchievementRebuild(ACHIEVEMENT_LOGIN_DELAY_MILLIS);
+			scheduleQuestCatalogCapture();
 			return true;
 		});
 	}
@@ -546,6 +574,160 @@ public class AgamemnonCompanionPlugin extends Plugin
 		}, delayMillis, TimeUnit.MILLISECONDS);
 	}
 
+	private void scheduleQuestCatalogCapture()
+	{
+		if (!active || !config.achievementsEnabled() || accountHash == NO_ACCOUNT)
+		{
+			return;
+		}
+
+		cancelQuestCatalogPoll();
+		questCatalogCaptured = false;
+
+		for (long delaySeconds : QUEST_CATALOG_CAPTURE_DELAYS_SECONDS)
+		{
+			executor.schedule(
+				() -> clientThread.invokeLater(this::tryCaptureQuestCatalog),
+				delaySeconds,
+				TimeUnit.SECONDS);
+		}
+
+		questCatalogPollTask = executor.scheduleWithFixedDelay(
+			() -> clientThread.invokeLater(this::tryCaptureQuestCatalog),
+			QUEST_CATALOG_POLL_INTERVAL_SECONDS,
+			QUEST_CATALOG_POLL_INTERVAL_SECONDS,
+			TimeUnit.SECONDS);
+
+		executor.schedule(
+			this::cancelQuestCatalogPoll,
+			QUEST_CATALOG_MAX_WAIT_SECONDS,
+			TimeUnit.SECONDS);
+	}
+
+	private void cancelQuestCatalogPoll()
+	{
+		if (questCatalogPollTask != null)
+		{
+			questCatalogPollTask.cancel(false);
+			questCatalogPollTask = null;
+		}
+	}
+
+	/** Client thread only. Never uploads before {@link QuestRequirements#isCatalogReady}. */
+	private void tryCaptureQuestCatalog()
+	{
+		if (questCatalogCaptured
+			|| !active
+			|| !config.achievementsEnabled()
+			|| accountHash == NO_ACCOUNT)
+		{
+			return;
+		}
+
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			writeQuestCaptureDebug(false, "not_logged_in", null, null);
+			return;
+		}
+
+		if (!QuestRequirements.isCatalogReady(client))
+		{
+			writeQuestCaptureDebug(false, "journal_not_ready", null, null);
+			log.debug("quest catalog not ready yet — journal DB still partial");
+			return;
+		}
+
+		Map<String, QuestRequirements.Entry> catalog = QuestRequirements.readAll(client);
+		boolean changed = questCatalogState.record(catalog);
+		writeQuestCaptureDebug(
+			true,
+			changed ? "recorded" : "unchanged",
+			catalog.get("COLD_WAR"),
+			catalog.get("LUNAR_DIPLOMACY"));
+		if (changed)
+		{
+			log.info("quest catalog captured ({} quests)", catalog.size());
+			requestFlush();
+		}
+		else
+		{
+			questCatalogCaptured = true;
+			cancelQuestCatalogPoll();
+		}
+	}
+
+	private void maybeCaptureQuestCatalogFromAchievements()
+	{
+		if (questCatalogCaptured || !QuestRequirements.isCatalogReady(client))
+		{
+			return;
+		}
+
+		Map<String, QuestRequirements.Entry> catalog = QuestRequirements.readAll(client);
+		if (questCatalogState.record(catalog))
+		{
+			log.info("quest catalog captured from achievements rebuild ({} quests)", catalog.size());
+			writeQuestCaptureDebug(
+				true,
+				"achievement_rebuild",
+				catalog.get("COLD_WAR"),
+				catalog.get("LUNAR_DIPLOMACY"));
+			requestFlush();
+			questCatalogCaptured = true;
+			cancelQuestCatalogPoll();
+		}
+	}
+
+	private void writeQuestCaptureDebug(
+		boolean ready,
+		String status,
+		QuestRequirements.Entry coldWar,
+		QuestRequirements.Entry lunar)
+	{
+		try
+		{
+			Files.createDirectories(QUEST_CAPTURE_DEBUG.getParent());
+			String lunarRaw = "[]";
+			String coldRaw = "[]";
+			try
+			{
+				lunarRaw = QuestRequirements.dumpRequirementColumn(
+					client, Quest.LUNAR_DIPLOMACY.getId());
+				coldRaw = QuestRequirements.dumpRequirementColumn(
+					client, Quest.COLD_WAR.getId());
+			}
+			catch (RuntimeException e)
+			{
+				log.debug("could not dump quest requirement columns for debug", e);
+			}
+			String coldSkills = coldWar == null
+				? "[]"
+				: QuestRequirements.formatSkillReqs(coldWar.skills);
+			String lunarSkills = lunar == null
+				? "[]"
+				: QuestRequirements.formatSkillReqs(lunar.skills);
+			String json = "{"
+				+ "\"at\":\"" + Instant.now() + "\","
+				+ "\"ready\":" + ready + ","
+				+ "\"status\":\"" + status + "\","
+				+ "\"lunarRaw\":" + lunarRaw + ","
+				+ "\"coldRaw\":" + coldRaw + ","
+				+ "\"lunarSkills\":" + lunarSkills + ","
+				+ "\"coldWarSkills\":" + coldSkills
+				+ "}";
+			Files.writeString(
+				QUEST_CAPTURE_DEBUG,
+				json + '\n',
+				StandardCharsets.UTF_8,
+				StandardOpenOption.CREATE,
+				StandardOpenOption.TRUNCATE_EXISTING);
+		}
+		catch (Exception e)
+		{
+			log.debug("could not write quest capture debug file", e);
+		}
+	}
+
 	/**
 	 * Client thread only. Reads quests, diary tiers and combat achievements.
 	 *
@@ -613,14 +795,7 @@ public class AgamemnonCompanionPlugin extends Plugin
 			requestFlush();
 		}
 
-		// Journal requirements are static game data. Read once the achievements
-		// path is live; the catalog state hashes them so an unchanged game
-		// build does not rewrite the table every login.
-		Map<String, QuestRequirements.Entry> catalog = QuestRequirements.readAll(client);
-		if (questCatalogState.record(catalog))
-		{
-			requestFlush();
-		}
+		maybeCaptureQuestCatalogFromAchievements();
 	}
 
 	/** Client thread only: reads the authoritative XP for every skill. */
@@ -734,6 +909,8 @@ public class AgamemnonCompanionPlugin extends Plugin
 		if (outcome == SyncOutcome.SUCCESS)
 		{
 			questCatalogState.confirmSent(snapshot);
+			questCatalogCaptured = true;
+			cancelQuestCatalogPoll();
 			noteSuccess();
 			return;
 		}

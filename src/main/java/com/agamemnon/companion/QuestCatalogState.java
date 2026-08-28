@@ -19,6 +19,9 @@ import java.util.TreeMap;
  */
 final class QuestCatalogState
 {
+	/** Bump when journal parsing changes so clients re-upload stale catalogs. */
+	static final int PARSER_REVISION = 3;
+
 	private final Object lock = new Object();
 
 	private Map<String, QuestRequirements.Entry> entries = Collections.emptyMap();
@@ -76,7 +79,9 @@ final class QuestCatalogState
 
 	private static String computeHash(Map<String, QuestRequirements.Entry> entries)
 	{
-		StringBuilder canonical = new StringBuilder("questCatalog{");
+		StringBuilder canonical = new StringBuilder("questCatalog{v")
+			.append(PARSER_REVISION)
+			.append(';');
 		for (Map.Entry<String, QuestRequirements.Entry> entry :
 			new TreeMap<>(entries).entrySet())
 		{

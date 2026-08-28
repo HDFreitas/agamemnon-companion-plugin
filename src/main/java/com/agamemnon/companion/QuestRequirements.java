@@ -114,13 +114,14 @@ final class QuestRequirements
 	}
 
 	/**
-	 * {@code COL_REQUIREMENT_STATS} is typed {@code (stat, integer)} but the
-	 * client usually returns the whole column flattened in tuple 0, e.g.
-	 * {@code [6, 65, 12, 61, ...]}. Reading only {@code tuple[0]/tuple[1]}
-	 * turned Magic 65 into Magic 12 and dropped every other skill gate.
+	 * {@code COL_REQUIREMENT_STATS} is typed {@code (stat, integer)}. The client
+	 * may return the whole column in one tuple, one pair per tuple, or tuples
+	 * with a dangling stat at the end ({@code [6, 65, 12]}). Pair across tuples
+	 * with a carry — never stop after the first tuple.
 	 */
 	private static void readSkillColumn(Client client, int row, List<SkillReq> skills)
 	{
+		Object pendingStat = null;
 		for (int tupleIndex = 0; ; tupleIndex++)
 		{
 			Object[] tuple = client.getDBTableField(
@@ -130,22 +131,130 @@ final class QuestRequirements
 				break;
 			}
 
-			if (tuple.length > 2)
+			int index = 0;
+			if (pendingStat != null)
 			{
-				appendSkillPairs(skills, tuple);
-				break;
+				appendSkillPair(skills, pendingStat, tuple[0]);
+				index = 1;
+				pendingStat = null;
 			}
 
-			appendSkillPair(skills, tuple[0], tuple.length > 1 ? tuple[1] : null);
+			for (int i = index; i + 1 < tuple.length; i += 2)
+			{
+				appendSkillPair(skills, tuple[i], tuple[i + 1]);
+			}
+
+			if ((tuple.length - index) % 2 == 1)
+			{
+				pendingStat = tuple[tuple.length - 1];
+			}
 		}
 	}
 
-	private static void appendSkillPairs(List<SkillReq> skills, Object[] values)
+	/**
+	 * The journal DB table is not fully populated at {@code LOGGED_IN}. Reading
+	 * too early yields pairs like Magic 12 (stat 6, next skill id 12) instead of
+	 * Magic 65. Two multi-skill probes must both look sane before the catalog
+	 * is uploaded — partial reads often pass one quest with skill-id levels.
+	 */
+	static boolean isCatalogReady(Client client)
 	{
-		for (int i = 0; i + 1 < values.length; i += 2)
+		return probeReady(client, Quest.LUNAR_DIPLOMACY, 7, 30, 2)
+			&& probeReady(client, Quest.COLD_WAR, 5, 15, 2);
+	}
+
+	private static boolean probeReady(
+		Client client,
+		Quest quest,
+		int minSkills,
+		int minMaxLevel,
+		int minHighLevels)
+	{
+		List<SkillReq> skills = new ArrayList<>();
+		try
 		{
-			appendSkillPair(skills, values[i], values[i + 1]);
+			readSkillColumn(client, quest.getId(), skills);
 		}
+		catch (RuntimeException e)
+		{
+			return false;
+		}
+
+		if (skills.size() < minSkills)
+		{
+			return false;
+		}
+
+		int maxLevel = 0;
+		int highLevels = 0;
+		for (SkillReq req : skills)
+		{
+			maxLevel = Math.max(maxLevel, req.level);
+			if (req.level >= 30)
+			{
+				highLevels++;
+			}
+		}
+
+		return maxLevel >= minMaxLevel && highLevels >= minHighLevels;
+	}
+
+	/** JSON array for debug logging, e.g. {@code [{"skill":"HUNTER","level":10},...]}. */
+	static String formatSkillReqs(List<SkillReq> skills)
+	{
+		StringBuilder out = new StringBuilder("[");
+		for (int i = 0; i < skills.size(); i++)
+		{
+			SkillReq req = skills.get(i);
+			if (i > 0)
+			{
+				out.append(',');
+			}
+			out.append("{\"skill\":\"").append(req.skill)
+				.append("\",\"level\":").append(req.level).append('}');
+		}
+		out.append(']');
+		return out.toString();
+	}
+
+	/** Raw tuples for debugging partial journal loads. Client thread only. */
+	static String dumpRequirementColumn(Client client, int row)
+	{
+		StringBuilder out = new StringBuilder("[");
+		for (int tupleIndex = 0; ; tupleIndex++)
+		{
+			Object[] tuple = client.getDBTableField(
+				row, DBTableID.Quest.COL_REQUIREMENT_STATS, tupleIndex);
+			if (tuple == null || tuple.length == 0)
+			{
+				break;
+			}
+			if (tupleIndex > 0)
+			{
+				out.append(',');
+			}
+			out.append('[');
+			for (int i = 0; i < tuple.length; i++)
+			{
+				if (i > 0)
+				{
+					out.append(',');
+				}
+				out.append(formatDebugValue(tuple[i]));
+			}
+			out.append(']');
+		}
+		out.append(']');
+		return out.toString();
+	}
+
+	private static String formatDebugValue(Object value)
+	{
+		if (value instanceof Skill)
+		{
+			return ((Skill) value).name();
+		}
+		return String.valueOf(value);
 	}
 
 	private static void appendSkillPair(List<SkillReq> skills, Object stat, Object levelValue)
@@ -179,7 +288,7 @@ final class QuestRequirements
 		return prereqs;
 	}
 
-	/** Same flattened-column shape as {@link #readSkillColumn}. */
+	/** Same multi-tuple shapes as {@link #readSkillColumn}, but dbrow values. */
 	private static void readQuestColumn(
 		Client client, int row, Map<Integer, String> nameById, List<String> prereqs)
 	{
@@ -192,16 +301,10 @@ final class QuestRequirements
 				break;
 			}
 
-			if (tuple.length > 1)
+			for (Object value : tuple)
 			{
-				for (Object value : tuple)
-				{
-					appendQuestPrereq(nameById, prereqs, value);
-				}
-				break;
+				appendQuestPrereq(nameById, prereqs, value);
 			}
-
-			appendQuestPrereq(nameById, prereqs, tuple[0]);
 		}
 	}
 
