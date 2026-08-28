@@ -105,6 +105,8 @@ public class AgamemnonCompanionPlugin extends Plugin
 	private volatile String worldType;
 	private volatile boolean artificialWorld;
 	private volatile boolean sessionEndPending;
+	/** False from logout until the next {@code LOGGED_IN}. */
+	private volatile boolean loggedIn;
 	private volatile boolean tokenRejected;
 	private volatile boolean missingTokenReported;
 	private volatile long nextAttemptAtMillis;
@@ -175,6 +177,7 @@ public class AgamemnonCompanionPlugin extends Plugin
 		worldType = null;
 		artificialWorld = false;
 		sessionEndPending = false;
+		loggedIn = false;
 		tokenRejected = false;
 		missingTokenReported = false;
 		nextAttemptAtMillis = 0L;
@@ -418,14 +421,22 @@ public class AgamemnonCompanionPlugin extends Plugin
 			achievementState.clear();
 		questCatalogState.clear();
 			accountHash = hash;
-			sessionId = UUID.randomUUID().toString();
-			sessionEndPending = false;
 			displayName = null;
 			accountType = null;
 			tokenRejected = false;
-			consecutiveFailures.set(0);
-			nextAttemptAtMillis = 0L;
+			beginSession();
 		}
+		else if (shouldReconnectSession(hash, accountHash, sessionId, loggedIn))
+		{
+			// Same account, client stayed open. The previous session was closed
+			// on logout; reusing its id would append to a dead row and the
+			// dashboard would show no current session.
+			beginSession();
+			state.beginSession();
+			requestFlush();
+		}
+
+		loggedIn = true;
 
 		// The local player, the account-type varbit and the stats are not
 		// populated the instant LOGGED_IN fires. Returning false asks the client
@@ -632,8 +643,17 @@ public class AgamemnonCompanionPlugin extends Plugin
 			return;
 		}
 
+		loggedIn = false;
 		sessionEndPending = true;
 		requestFlush();
+	}
+
+	private void beginSession()
+	{
+		sessionId = UUID.randomUUID().toString();
+		sessionEndPending = false;
+		consecutiveFailures.set(0);
+		nextAttemptAtMillis = 0L;
 	}
 
 	/** Moves the work off the client thread. Never does IO inline. */
@@ -932,6 +952,19 @@ public class AgamemnonCompanionPlugin extends Plugin
 			&& syncEnabled
 			&& accountHash != NO_ACCOUNT
 			&& sessionId != null;
+	}
+
+	/**
+	 * Whether a {@code LOGGED_IN} for the same account should mint a fresh
+	 * session id rather than continue the one closed at logout.
+	 */
+	static boolean shouldReconnectSession(
+		long hash, long accountHash, String sessionId, boolean loggedIn)
+	{
+		return hash != NO_ACCOUNT
+			&& hash == accountHash
+			&& sessionId != null
+			&& !loggedIn;
 	}
 
 	/**

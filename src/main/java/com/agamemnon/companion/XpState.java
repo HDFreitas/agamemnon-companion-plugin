@@ -84,6 +84,20 @@ final class XpState
 		}
 	}
 
+	/**
+	 * Marks the start of a new server session without discarding XP readings.
+	 *
+	 * The next sync carries every skill so the new session row gets a baseline
+	 * even if nothing changed while the player was on the login screen.
+	 */
+	void beginSession()
+	{
+		synchronized (lock)
+		{
+			sendEverything = true;
+		}
+	}
+
 	boolean isPrimed()
 	{
 		synchronized (lock)

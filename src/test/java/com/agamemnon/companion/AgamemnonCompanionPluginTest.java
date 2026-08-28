@@ -87,4 +87,32 @@ public class AgamemnonCompanionPluginTest
 		assertTrue(AgamemnonCompanionPlugin.backoffMillis(0) > 0);
 		assertTrue(AgamemnonCompanionPlugin.backoffMillis(-5) > 0);
 	}
+
+	@Test
+	public void reconnectsAfterLogoutOnTheSameAccount()
+	{
+		assertTrue(AgamemnonCompanionPlugin.shouldReconnectSession(
+			ACCOUNT, ACCOUNT, SESSION, false));
+	}
+
+	@Test
+	public void doesNotReconnectWhileAlreadyLoggedIn()
+	{
+		assertFalse(AgamemnonCompanionPlugin.shouldReconnectSession(
+			ACCOUNT, ACCOUNT, SESSION, true));
+	}
+
+	@Test
+	public void doesNotReconnectBeforeTheFirstSessionExists()
+	{
+		assertFalse(AgamemnonCompanionPlugin.shouldReconnectSession(
+			ACCOUNT, ACCOUNT, null, false));
+	}
+
+	@Test
+	public void doesNotReconnectOnAccountSwitch()
+	{
+		assertFalse(AgamemnonCompanionPlugin.shouldReconnectSession(
+			ACCOUNT, ACCOUNT + 1, SESSION, false));
+	}
 }
