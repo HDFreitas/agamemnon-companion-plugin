@@ -1,10 +1,10 @@
 package com.agamemnon.companion;
 
 import com.google.inject.Provides;
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.EnumSet;
@@ -35,6 +35,7 @@ import net.runelite.api.events.VarbitChanged;
 import net.runelite.api.gameval.VarPlayerID;
 import net.runelite.api.gameval.VarbitID;
 import net.runelite.client.Notifier;
+import net.runelite.client.RuneLite;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
@@ -161,7 +162,7 @@ public class AgamemnonCompanionPlugin extends Plugin
 	}
 
 	private static final Path QUEST_CAPTURE_DEBUG =
-		Paths.get(System.getProperty("user.home"), ".runelite", "agamemnon-quest-capture.json");
+		new File(RuneLite.RUNELITE_DIR, "agamemnon-companion/agamemnon-quest-capture.json").toPath();
 
 	@Override
 	protected void shutDown()
